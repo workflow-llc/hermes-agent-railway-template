@@ -1,18 +1,18 @@
-# `v0.23.1-desktop` is digest-pinned to the Hermes Agent v0.23.1 stable build with the
-# `HERMES_BOT_DESKTOP=1` image variant (upstream desktop variant of the v0.23.1 stable
-# release, published 2026-11-09). This is the v0.23.0 "Hearth Release" line: ~10,080
+# `v0.23.2-desktop` is digest-pinned to the Hermes Agent v0.23.2 stable build with the
+# `HERMES_BOT_DESKTOP=1` image variant (upstream desktop variant of the v0.23.2 stable
+# release, published 2026-11-16). This is the v0.23.0 "Hearth Release" line: ~10,080
 # commits / ~1,950 PRs since v0.22.0 (fully documented in the v0.23.0 notes) plus the
-# v0.23.1 patch window (~618 PRs), rolling up v0.22.1-v0.22.7. The headline change we
+# v0.23.2 patch window (~1,989 PRs), rolling up v0.22.1-v0.23.1. The headline change we
 # inherit is the single-gateway topology: one gateway owns every session, named-profile
 # s6 slots are registered DOWN by the boot reconciler, and the root slot folds their
 # autostart intent and multiplexes them (s6 is now a supported multiplex host).
-# Same Hermes code as `v0.23.1`, plus the Bot Desktop display stack that variant installs:
+# Same Hermes code as `v0.23.2`, plus the Bot Desktop display stack that variant installs:
 # tigervnc-standalone-server, the Xfce components (panel/wm/desktop/settings/terminal),
 # dbus-x11, x11-utils/xkb, xauth and chromium (~233 MB). DEVS-1068 needs it because the
 # plain image ships no Xvnc, so `tools/bot_desktop/runtime.status()` reports the stack
 # missing and nothing can start. We pin the explicit version tag so a `stable` re-point
 # cannot move this service silently. amd64 manifest digest, verified via Docker Hub.
-FROM nousresearch/hermes-agent:v0.23.1-desktop@sha256:9c8bf5ea1738a666fad04fac094829e415b00e659b6763557420d204dcd6e39d
+FROM nousresearch/hermes-agent:v0.23.2-desktop@sha256:f851ba286cf3713745aa78a83f026441183b3fdd705a2f247d84d7c05bedd8e7
 
 COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/hermes-railway-entrypoint
 
