@@ -14,7 +14,7 @@
 # plain image ships no Xvnc, so `tools/bot_desktop/runtime.status()` reports the stack
 # missing and nothing can start. We pin the explicit version tag so a `stable` re-point
 # cannot move this service silently. amd64 manifest digest, verified via Docker Hub.
-FROM nousresearch/hermes-agent:v0.23.3-desktop@sha256:a1bcf4a0f51e644c5bf7ac6667affc0578ca96bb027136184c2e2d4faa24acc2
+FROM nousresearch/hermes-agent:v0.23.5-desktop@sha256:904bc15fcecec26b21b3c44ab8d2131baedda9fd196b5cbf1bb6697028cfe223
 
 COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/hermes-railway-entrypoint
 
