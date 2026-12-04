@@ -49,6 +49,25 @@ COPY --chmod=0755 saga-patches/code-review-gateway.sh /etc/cont-init.d/021-code-
 # See saga-patches/deadline-abandoned-worker.sh.
 COPY --chmod=0755 saga-patches/deadline-abandoned-worker.sh /etc/cont-init.d/022-deadline-abandoned-worker.sh
 
+# Build-time gate for the patch above. The runtime hook must fail-safe to a no-op when an
+# upstream refactor moves its anchors, but for a digest-pinned image that drift should fail the
+# BUILD, not surface months later as a silently unpatched leak. Run the same script against the
+# pinned image's own file and require that it actually applied, then compile the result.
+RUN set -eu; \
+    py="$(command -v python3 || true)"; \
+    [ -n "$py" ] || py=/opt/hermes/.venv/bin/python3; \
+    [ -x "$py" ] || { echo "deadline patch gate: no python3 to verify with" >&2; exit 1; }; \
+    cp /opt/hermes/agent/deadline.py /tmp/deadline-check.py; \
+    SAGA_PATCH_DEADLINE=/tmp/deadline-check.py sh /etc/cont-init.d/022-deadline-abandoned-worker.sh; \
+    grep -q SAGA_DEADLINE_ABANDONED_WORKER_PATCH /tmp/deadline-check.py || { \
+        echo "deadline patch: anchors missing against the pinned image — update saga-patches/deadline-abandoned-worker.sh" >&2; \
+        exit 1; }; \
+    "$py" -m py_compile /tmp/deadline-check.py; \
+    "$py" -c 'import ast,sys;t=ast.parse(open("/tmp/deadline-check.py").read());f=[n for n in t.body if getattr(n,"name","")=="run_bounded_sync"][0];sys.exit(0 if [a.arg for a in f.args.args]==["fn","timeout"] and [a.arg for a in f.args.kwonlyargs]==["label","on_timeout","backend"] else 1)' || { \
+        echo "deadline patch: run_bounded_sync signature changed — review the patch" >&2; \
+        exit 1; }; \
+    rm -f /tmp/deadline-check.py /tmp/deadline-check.py.orig /tmp/deadline-check.py.saga-patch.tmp
+
 ENV HERMES_HOME=/data/.hermes \
     HERMES_WRITE_SAFE_ROOT=/data/.hermes \
     HERMES_LAZY_INSTALL_TARGET=/data/.hermes/lazy-packages \

@@ -26,7 +26,9 @@
 #   2. Reaps on next acquisition: every `run_bounded_sync` / `run_bounded_async` entry drops
 #      finished entries with `join(timeout=0)` (never blocks) — cheap, no behaviour change.
 #   3. Warns when the live count crosses `_ABANDONED_WORKERS_WARN_AT` (8), naming each abandoned
-#      worker's label, thread name and age, so the next incident names its culprit.
+#      worker's label, thread name and age, so the next incident names its culprit. The summary
+#      line is rate-limited to one per 60s: under load the count stays above the threshold on
+#      every call, and a diagnostic that floods errors.log would be a second incident.
 #   4. Escalates ONCE at ERROR for a worker that outlives its deadline by
 #      `max(300s, 10x its timeout)` — that one is genuinely wedged, and its label is what an
 #      operator needs to find the caller that is not terminating its resource.
@@ -99,6 +101,13 @@ ASYNC_TIMEOUT_ANCHOR = (
     '        logger.warning("[deadline] %r timed out after %.1fs; task abandoned", label, timeout_s)\n'
 )
 
+# The timeout-branch insertion references the upstream local `task`. py_compile cannot catch a
+# NameError, so if upstream renames that variable while keeping the same warning string the
+# patch would install a runtime crash in a path it promises to leave working. Pinning the
+# assignment as an identity entry makes a rename fall through the same count-check as every
+# other anchor: skip, exit 0, file untouched.
+ASYNC_TASK_ANCHOR = "    task = asyncio.ensure_future(awaitable)\n"
+
 REGISTRY_BLOCK = '''# --- Abandoned-worker registry ({mark}) --------------------------------------
 # ``run_bounded_sync`` / ``run_bounded_async`` cannot interrupt an overrunning worker: a Python
 # thread cannot be killed (``thread.kill`` does not exist and ``ctypes`` async exceptions are
@@ -119,9 +128,15 @@ REGISTRY_BLOCK = '''# --- Abandoned-worker registry ({mark}) -------------------
 # No timeout constant, caller deadline or config value is touched by this block.
 _ABANDONED_WORKERS_WARN_AT = 8
 _ABANDONED_WORKERS_GENEROUS_GRACE_S = 300.0
+# Rate-limit the summary line: under load the count can stay above the threshold for every
+# call, and a diagnostic that floods errors.log is a second incident. The ERROR escalation is
+# already once-per-worker; this keeps the aggregate warning to one line per window.
+_ABANDONED_WORKERS_WARN_COOLDOWN_S = 60.0
 _ABANDONED_WORKERS: dict = {{}}          # threading.Thread -> (label, timeout_s, abandoned_at)
 _ABANDONED_WORKERS_ESCALATED: set = set()
 _ABANDONED_TASKS: dict = {{}}            # asyncio.Future    -> (label, timeout_s, abandoned_at)
+_ABANDONED_WORKERS_LAST_WARN = [0.0]     # monotonic ts of the last summary line (mutable cell)
+_ABANDONED_TASKS_LAST_WARN = [0.0]
 
 
 def _abandoned_age(abandoned_at: float) -> float:
@@ -167,7 +182,12 @@ def _report_abandoned_workers() -> None:
                 "caller's on_timeout must release the resource it waits on",
                 label, thread.name, age, float(timeout_s or 0.0), grace,
             )
-    if len(live) >= _ABANDONED_WORKERS_WARN_AT:
+    now = time.monotonic()
+    if (
+        len(live) >= _ABANDONED_WORKERS_WARN_AT
+        and now - _ABANDONED_WORKERS_LAST_WARN[0] >= _ABANDONED_WORKERS_WARN_COOLDOWN_S
+    ):
+        _ABANDONED_WORKERS_LAST_WARN[0] = now
         logger.warning(
             "[deadline] %d abandoned workers still alive (warn threshold %d): %s",
             len(live),
@@ -207,7 +227,12 @@ def _sweep_abandoned_tasks() -> None:
                 _ABANDONED_TASKS.pop(task, None)
         except Exception:
             _ABANDONED_TASKS.pop(task, None)
-    if len(_ABANDONED_TASKS) >= _ABANDONED_WORKERS_WARN_AT:
+    now = time.monotonic()
+    if (
+        len(_ABANDONED_TASKS) >= _ABANDONED_WORKERS_WARN_AT
+        and now - _ABANDONED_TASKS_LAST_WARN[0] >= _ABANDONED_WORKERS_WARN_COOLDOWN_S
+    ):
+        _ABANDONED_TASKS_LAST_WARN[0] = now
         logger.warning(
             "[deadline] %d abandoned tasks still alive (warn threshold %d): %s",
             len(_ABANDONED_TASKS),
@@ -254,6 +279,8 @@ REPLACEMENTS = [
     # 6. register the abandoned task
     (ASYNC_TIMEOUT_ANCHOR,
      ASYNC_TIMEOUT_ANCHOR + "        _register_abandoned_task(task, label, timeout_s)\n"),
+    # 7. identity entry: no edit, but the count-check now guards the `task` local too
+    (ASYNC_TASK_ANCHOR, ASYNC_TASK_ANCHOR),
 ]
 
 try:
@@ -364,8 +391,16 @@ if final.returncode != 0:
     try:
         with open(backup, encoding="utf-8") as fh:
             original = fh.read()
-        with open(path, "w", encoding="utf-8") as fh:
+        # Same atomic replace as the forward path: this module is imported by every tool call,
+        # so a torn rollback write would truncate the file the guarantee exists to protect.
+        restore_tmp = path + ".saga-restore.tmp"
+        with open(restore_tmp, "w", encoding="utf-8") as fh:
             fh.write(original)
+        try:
+            os.chmod(restore_tmp, os.stat(path).st_mode & 0o7777)
+        except OSError:
+            pass
+        os.replace(restore_tmp, path)
     except OSError as exc:
         print("[saga-patch] RESTORE FAILED (%s) — restore %s by hand" % (exc, backup))
     sys.exit(0)
