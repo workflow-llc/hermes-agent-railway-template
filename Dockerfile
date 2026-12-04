@@ -39,6 +39,16 @@ COPY --chmod=0755 saga-patches/slack-legacy-status.sh /etc/cont-init.d/020-slack
 # script, which the host-singleton guard refuses. See saga-patches/code-review-gateway.sh.
 COPY --chmod=0755 saga-patches/code-review-gateway.sh /etc/cont-init.d/021-code-review-gateway.sh
 
+# Operator patch hook: registers and bounds the workers `agent.deadline.run_bounded_sync` /
+# `run_bounded_async` abandon on timeout. Every abandoned `terminal.wait:LocalEnvironment` worker
+# used to leak a daemon thread forever; with the container's pids.max=1000 cap that churn (13
+# abandoned workers, ~7,900 thread creations and 1,589 pids-cap hits in 8.4h) starved thread
+# creation and took the service down. The hook adds a module-level registry that reaps finished
+# workers on the next acquisition, warns once the live set crosses 8 (naming each label + age)
+# and escalates a genuinely wedged worker at ERROR. It changes no timeout or caller contract.
+# See saga-patches/deadline-abandoned-worker.sh.
+COPY --chmod=0755 saga-patches/deadline-abandoned-worker.sh /etc/cont-init.d/022-deadline-abandoned-worker.sh
+
 ENV HERMES_HOME=/data/.hermes \
     HERMES_WRITE_SAFE_ROOT=/data/.hermes \
     HERMES_LAZY_INSTALL_TARGET=/data/.hermes/lazy-packages \
