@@ -9,15 +9,23 @@
 # leaving that thread running forever. Its own docstring admits it: "every timeout leaks one
 # daemon thread, so do NOT use per-item in hot loops".
 #
-# What that cost:
-#   * `grep -c 'worker abandoned' /data/.hermes/logs/errors.log` -> 13 events, ALL labelled
+# The leak is real and measurable, but be precise about what it does and does not explain:
+#   * 14 `worker abandoned` events across all log rotations, ALL labelled
 #     `terminal.wait:LocalEnvironment` (tools/environments/base.py, the terminal backstop
 #     `run_bounded_sync(_spawn_and_wait, bound_s, label=f"terminal.wait:...")`).
-#   * `Thread-N` creation counters in /proc/<gateway>/task/*/comm reach ~7,900 over an 8.4h
-#     uptime (~16 new threads/min) while live threads stay ~140-170 — the threads CHURN.
-#   * The container is capped at `pids.max = 1000` (Railway Pro, not raisable) and hit that cap
-#     ~1,589 times in 8.4h (/sys/fs/cgroup/pids.events), producing 64
-#     `RuntimeError: can't start new thread` tool failures and a two-hour total 502 outage.
+#   * PROVEN harm: an abandoned worker retains its locks. 23 `state.db: in-process writer mutex
+#     unavailable ... on thread 'deadline-terminal.wait:LocalEnvironment'` warnings, i.e. a
+#     leaked worker still holding the write mutex while other calls time out waiting for it.
+#   * NOT proven: that this leak exhausts the pid cgroup. 14 threads is 1.4% of `pids.max=1000`,
+#     and `pids.current` sits at ~380-450 with the leak present. The container DID hit
+#     `pids.events max` 1,589 times in 8.4h and DID raise `RuntimeError: can't start new thread`
+#     (61 tool errors across rotations), but which thread producer accounts for that is
+#     UNIDENTIFIED. `Thread-N` creations reach ~7,900 over 8.4h (~16/min) against 140-170 live
+#     threads, so threads churn somewhere — this patch does not claim to be that source.
+#
+# So this patch ships as an OBSERVABILITY win with a lock-contention fix, not as the proven
+# cure for the pid exhaustion. Once deployed, the registry answers the open question directly:
+# if `_ABANDONED_WORKERS` stays small while the cap is still hit, the producer is elsewhere.
 #
 # WHAT THIS DOES
 # --------------
@@ -121,10 +129,17 @@ REGISTRY_BLOCK = '''# --- Abandoned-worker registry ({mark}) -------------------
 #   * each sweep reaps finished entries with ``join(timeout=0)`` — never blocks the caller;
 #   * the live count is checked against ``_ABANDONED_WORKERS_WARN_AT`` and reported with every
 #     worker's label, thread name and age, so the next incident names its culprit;
-#   * a worker that outlives its deadline by ``max(_ABANDONED_WORKERS_GENEROUS_GRACE_S,
+#   * a worker OR task that outlives its deadline by ``max(_ABANDONED_WORKERS_GENEROUS_GRACE_S,
 #     10x its timeout)`` is escalated once at ERROR: it is genuinely wedged, and its label is
-#     what an operator needs in order to find the caller whose ``on_timeout`` did not release
-#     the resource it is parked on.
+#     what an operator needs in order to find the caller whose ``on_timeout`` / ``on_abandon``
+#     did not release the resource it is parked on.
+#
+# Reporting is SAMPLE-DRIVEN: both the sweep and the escalation run inside the deadline layer
+# itself, so they observe the leak on the next call through it. A wedged worker that stalls
+# all traffic therefore emits its ERROR when traffic resumes, not at the moment it wedges.
+# That is deliberate — a background reaper thread would be a second unsupervised thread in the
+# layer whose whole problem is unsupervised threads — and ``_ABANDONED_WORKERS`` /
+# ``_ABANDONED_TASKS`` are readable at any time for an on-demand probe.
 # No timeout constant, caller deadline or config value is touched by this block.
 _ABANDONED_WORKERS_WARN_AT = 8
 _ABANDONED_WORKERS_GENEROUS_GRACE_S = 300.0
@@ -135,6 +150,7 @@ _ABANDONED_WORKERS_WARN_COOLDOWN_S = 60.0
 _ABANDONED_WORKERS: dict = {{}}          # threading.Thread -> (label, timeout_s, abandoned_at)
 _ABANDONED_WORKERS_ESCALATED: set = set()
 _ABANDONED_TASKS: dict = {{}}            # asyncio.Future    -> (label, timeout_s, abandoned_at)
+_ABANDONED_TASKS_ESCALATED: set = set()
 _ABANDONED_WORKERS_LAST_WARN = [0.0]     # monotonic ts of the last summary line (mutable cell)
 _ABANDONED_TASKS_LAST_WARN = [0.0]
 
@@ -219,35 +235,61 @@ def _register_abandoned_worker(thread: object, label: str, timeout_s: float) -> 
     _report_abandoned_workers()
 
 
-def _sweep_abandoned_tasks() -> None:
-    """Drop finished abandoned tasks and warn when the live set stays above the threshold."""
+def _report_abandoned_tasks() -> None:
+    """Log the live abandoned-task set; escalate a genuinely wedged task exactly once."""
+    live = []
     for task in list(_ABANDONED_TASKS):
-        try:
-            if task.done():
-                _ABANDONED_TASKS.pop(task, None)
-        except Exception:
-            _ABANDONED_TASKS.pop(task, None)
+        record = _ABANDONED_TASKS.get(task)
+        if record is None:
+            continue
+        live.append((task, record))
+        if task in _ABANDONED_TASKS_ESCALATED:
+            continue
+        label, timeout_s, abandoned_at = record
+        age = _abandoned_age(abandoned_at)
+        grace = _abandoned_grace(timeout_s)
+        if age >= grace:
+            _ABANDONED_TASKS_ESCALATED.add(task)
+            logger.error(
+                "[deadline] abandoned task %r STILL RUNNING %.0fs after its %.1fs deadline "
+                "(wedged past the %.0fs grace) — a cancellation-shielded scope is holding it; "
+                "its on_abandon cleanup did not release the resource it waits on",
+                label, age, float(timeout_s or 0.0), grace,
+            )
     now = time.monotonic()
     if (
-        len(_ABANDONED_TASKS) >= _ABANDONED_WORKERS_WARN_AT
+        len(live) >= _ABANDONED_WORKERS_WARN_AT
         and now - _ABANDONED_TASKS_LAST_WARN[0] >= _ABANDONED_WORKERS_WARN_COOLDOWN_S
     ):
         _ABANDONED_TASKS_LAST_WARN[0] = now
         logger.warning(
             "[deadline] %d abandoned tasks still alive (warn threshold %d): %s",
-            len(_ABANDONED_TASKS),
+            len(live),
             _ABANDONED_WORKERS_WARN_AT,
             ", ".join(
                 "%s(age=%.0fs)" % (record[0], _abandoned_age(record[2]))
-                for record in _ABANDONED_TASKS.values()
+                for _, record in sorted(live, key=lambda item: item[1][2])
             ),
         )
+
+
+def _sweep_abandoned_tasks() -> None:
+    """Drop finished abandoned tasks, then report the rest."""
+    for task in list(_ABANDONED_TASKS):
+        try:
+            if task.done():
+                _ABANDONED_TASKS.pop(task, None)
+                _ABANDONED_TASKS_ESCALATED.discard(task)
+        except Exception:
+            _ABANDONED_TASKS.pop(task, None)
+            _ABANDONED_TASKS_ESCALATED.discard(task)
+    _report_abandoned_tasks()
 
 
 def _register_abandoned_task(task: object, label: str, timeout_s: float) -> None:
     """Record a task this layer just abandoned and report the resulting live set."""
     _ABANDONED_TASKS[task] = (label, timeout_s, time.monotonic())
-    _sweep_abandoned_tasks()
+    _report_abandoned_tasks()
 
 
 '''.format(mark=mark)

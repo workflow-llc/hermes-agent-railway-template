@@ -40,13 +40,15 @@ COPY --chmod=0755 saga-patches/slack-legacy-status.sh /etc/cont-init.d/020-slack
 COPY --chmod=0755 saga-patches/code-review-gateway.sh /etc/cont-init.d/021-code-review-gateway.sh
 
 # Operator patch hook: registers and bounds the workers `agent.deadline.run_bounded_sync` /
-# `run_bounded_async` abandon on timeout. Every abandoned `terminal.wait:LocalEnvironment` worker
-# used to leak a daemon thread forever; with the container's pids.max=1000 cap that churn (13
-# abandoned workers, ~7,900 thread creations and 1,589 pids-cap hits in 8.4h) starved thread
-# creation and took the service down. The hook adds a module-level registry that reaps finished
-# workers on the next acquisition, warns once the live set crosses 8 (naming each label + age)
-# and escalates a genuinely wedged worker at ERROR. It changes no timeout or caller contract.
-# See saga-patches/deadline-abandoned-worker.sh.
+# `run_bounded_async` abandon on timeout. Each abandoned worker leaks a daemon thread forever and
+# keeps whatever locks it was holding — measured: 14 abandoned `terminal.wait:LocalEnvironment`
+# workers and 23 `state.db ... writer mutex unavailable` warnings naming one as the holder, so a
+# leak blocks unrelated sessions. The hook adds a module-level registry that reaps finished
+# workers on the next acquisition, warns once the live set crosses 8 (naming each label + age) and
+# escalates a genuinely wedged worker or task at ERROR, for both the sync and async flavours.
+# It changes no timeout or caller contract. It is NOT claimed to be the cause of the container's
+# pids.max=1000 exhaustion (14 threads is 1.4% of the cap); it makes the leak observable so the
+# real producer can be identified. See saga-patches/deadline-abandoned-worker.sh.
 COPY --chmod=0755 saga-patches/deadline-abandoned-worker.sh /etc/cont-init.d/022-deadline-abandoned-worker.sh
 
 # Build-time gate for the patch above. The runtime hook must fail-safe to a no-op when an
@@ -63,8 +65,8 @@ RUN set -eu; \
         echo "deadline patch: anchors missing against the pinned image — update saga-patches/deadline-abandoned-worker.sh" >&2; \
         exit 1; }; \
     "$py" -m py_compile /tmp/deadline-check.py; \
-    "$py" -c 'import ast,sys;t=ast.parse(open("/tmp/deadline-check.py").read());f=[n for n in t.body if getattr(n,"name","")=="run_bounded_sync"][0];sys.exit(0 if [a.arg for a in f.args.args]==["fn","timeout"] and [a.arg for a in f.args.kwonlyargs]==["label","on_timeout","backend"] else 1)' || { \
-        echo "deadline patch: run_bounded_sync signature changed — review the patch" >&2; \
+    "$py" -c 'import ast,sys;t=ast.parse(open("/tmp/deadline-check.py").read());f=[n for n in t.body if getattr(n,"name","")=="run_bounded_sync"];sys.exit(2 if not f else (0 if [a.arg for a in f[0].args.args]==["fn","timeout"] and [a.arg for a in f[0].args.kwonlyargs]==["label","on_timeout","backend"] else 1))' || { \
+        echo "deadline patch: run_bounded_sync missing or its signature changed against the pinned image — review the patch" >&2; \
         exit 1; }; \
     rm -f /tmp/deadline-check.py /tmp/deadline-check.py.orig /tmp/deadline-check.py.saga-patch.tmp
 
