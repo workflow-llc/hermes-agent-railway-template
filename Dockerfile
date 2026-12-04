@@ -50,6 +50,15 @@ COPY --chmod=0755 saga-patches/code-review-gateway.sh /etc/cont-init.d/021-code-
 # real producer can be identified. See saga-patches/deadline-abandoned-worker.sh.
 COPY --chmod=0755 saga-patches/deadline-abandoned-worker.sh /etc/cont-init.d/022-deadline-abandoned-worker.sh
 
+# Operator patch hook: keeps <HERMES_HOME>/state writable by the runtime user. It was root:root
+# 0755 and two silent features were dead because of it: the sent-text index that resolves
+# Telegram quote-replies (unchanged since 2026-07-14, every send logged "failed to index sent
+# message") and the shutdown watchdog's loop-scheduling witness socket, which raised EACCES and
+# left the watchdog unable to escalate on a stale heartbeat. Not an upstream regression and not
+# caused by an image bump — docker/stage2-hook.sh heals an allowlist of HERMES_HOME trees that
+# simply omits `state`. See saga-patches/state-dir-ownership.sh.
+COPY --chmod=0755 saga-patches/state-dir-ownership.sh /etc/cont-init.d/023-state-dir-ownership.sh
+
 # Build-time gate for the patch above. The runtime hook must fail-safe to a no-op when an
 # upstream refactor moves its anchors, but for a digest-pinned image that drift should fail the
 # BUILD, not surface months later as a silently unpatched leak. Run the same script against the
@@ -68,6 +77,21 @@ RUN set -eu; \
         echo "deadline patch: run_bounded_sync missing or its signature changed against the pinned image — review the patch" >&2; \
         exit 1; }; \
     rm -f /tmp/deadline-check.py /tmp/deadline-check.py.orig /tmp/deadline-check.py.saga-patch.tmp
+
+# Build-time gate for the state-dir hook. It is a permission fix, not a code patch, so the gate is
+# behavioural rather than anchor-based: run it against a scratch HERMES_HOME whose state/ is
+# root-owned and require that the hermes user can then write there, which is the exact operation
+# that was failing in production (EACCES on the loop-tick socket and on the sent-text index).
+RUN set -eu; \
+    tmp=/tmp/state-dir-check; rm -rf "$tmp"; mkdir -p "$tmp/state"; \
+    touch "$tmp/state/rich_sent_index.json"; chown -R 0:0 "$tmp"; chmod 0755 "$tmp" "$tmp/state"; \
+    HERMES_HOME="$tmp" sh /etc/cont-init.d/023-state-dir-ownership.sh; \
+    [ "$(stat -c %u "$tmp/state")" = "$(id -u hermes)" ] || { \
+        echo "state-dir patch: $tmp/state is not hermes-owned after the hook — update saga-patches/state-dir-ownership.sh" >&2; \
+        exit 1; }; \
+    s6-setuidgid hermes touch "$tmp/state/write-probe" || { \
+        echo "state-dir patch: the hermes user still cannot write into $tmp/state" >&2; exit 1; }; \
+    rm -rf "$tmp"
 
 ENV HERMES_HOME=/data/.hermes \
     HERMES_WRITE_SAFE_ROOT=/data/.hermes \
