@@ -1,20 +1,19 @@
-# `v0.23.3-desktop` is digest-pinned to the Hermes Agent v0.23.3 stable build with the
-# `HERMES_BOT_DESKTOP=1` image variant (upstream desktop variant of the v0.23.3 stable
-# release, published 2026-11-20). This is the v0.23.0 "Hearth Release" line: ~10,080
-# commits / ~1,950 PRs since v0.22.0 (fully documented in the v0.23.0 notes) plus the
-# v0.23.1-v0.23.3 patch windows (~370 PRs in v0.23.3 alone). The headline change we
-# inherit is the storage layer split behind a persistence interface with its SQLite
-# backend (sessions, gateway routing, the delegation ledger) and durable subagents.
-# The single-gateway topology is unchanged: named-profile s6 slots are registered DOWN
-# by the boot reconciler, and the root slot folds their autostart intent and multiplexes
-# them.
-# Same Hermes code as `v0.23.3`, plus the Bot Desktop display stack that variant installs:
+# `v0.23.6-desktop` is digest-pinned to the Hermes Agent v0.23.6 stable build with the
+# `HERMES_BOT_DESKTOP=1` image variant (upstream desktop variant of the v0.23.6 stable
+# release, published 2026-12-02). v0.23.6 rolls up ~586 merged PRs / ~974 closed issues since
+# v0.23.5 (~2,533 non-merge commits, ~4,998 files). The change that forced this bump: the
+# gateway routing index save rewrote EVERY row on every structural change inside the
+# state.db writer mutex (#156978, #159886) - measured here at 14.8 s p50 / 107.8 s max of
+# writer-mutex contention and the single biggest cause of "Hermes feels slow". v0.23.6 makes
+# it set-based: batched json_each upserts that write only the difference
+# (persistence/sqlite/gateway/_routes.py ROUTE_SAVE_UPSERT_SQL).
+# Same Hermes code as `v0.23.6`, plus the Bot Desktop display stack that variant installs:
 # tigervnc-standalone-server, the Xfce components (panel/wm/desktop/settings/terminal),
 # dbus-x11, x11-utils/xkb, xauth and chromium (~233 MB). DEVS-1068 needs it because the
 # plain image ships no Xvnc, so `tools/bot_desktop/runtime.status()` reports the stack
 # missing and nothing can start. We pin the explicit version tag so a `stable` re-point
 # cannot move this service silently. amd64 manifest digest, verified via Docker Hub.
-FROM nousresearch/hermes-agent:v0.23.5-desktop@sha256:904bc15fcecec26b21b3c44ab8d2131baedda9fd196b5cbf1bb6697028cfe223
+FROM nousresearch/hermes-agent:v0.23.6-desktop@sha256:6e614787dadce8d294f96b2a1723537080ca6d5dfae9b68d767c5c51ad7c75d7
 
 COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/hermes-railway-entrypoint
 
