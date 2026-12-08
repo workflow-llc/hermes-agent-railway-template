@@ -1,19 +1,31 @@
-# `v0.23.6-desktop` is digest-pinned to the Hermes Agent v0.23.6 stable build with the
-# `HERMES_BOT_DESKTOP=1` image variant (upstream desktop variant of the v0.23.6 stable
-# release, published 2026-12-02). v0.23.6 rolls up ~586 merged PRs / ~974 closed issues since
-# v0.23.5 (~2,533 non-merge commits, ~4,998 files). The change that forced this bump: the
-# gateway routing index save rewrote EVERY row on every structural change inside the
-# state.db writer mutex (#156978, #159886) - measured here at 14.8 s p50 / 107.8 s max of
-# writer-mutex contention and the single biggest cause of "Hermes feels slow". v0.23.6 makes
-# it set-based: batched json_each upserts that write only the difference
-# (persistence/sqlite/gateway/_routes.py ROUTE_SAVE_UPSERT_SQL).
-# Same Hermes code as `v0.23.6`, plus the Bot Desktop display stack that variant installs:
+# `v1.0.0-desktop` is digest-pinned to the Hermes Agent v1.0.0 stable build ("The Olympus
+# Release", published 2026-12-08) with the `HERMES_BOT_DESKTOP=1` image variant. v1.0.0 rolls
+# up everything since v0.23.0: ~22,110 commits / ~5,345 merged PRs / ~3,340 closed issues,
+# including the v0.23.1-v0.23.6 patch tags (so also the v0.23.6 gateway routing-index fix:
+# batched json_each upserts in persistence/sqlite/gateway/_routes.py, #156978/#159886).
+# Changes that MATTER to this deployment:
+#   - gateway: a channel can be enabled without restarting the gateway, and a restart waits
+#     for in-flight work instead of killing it (#160180, #165535, #155532).
+#   - Slack: forwards and pasted message links now reach the agent (#150477); the thread
+#     status path is UNCHANGED, so saga-patches/slack-legacy-status.sh is still required.
+#   - webhook: the body-only `X-Webhook-Signature` header is now REJECTED with 401; generic
+#     senders must use X-Webhook-Signature-V2 + X-Webhook-Timestamp. GitHub
+#     (X-Hub-Signature-256) and Linear headers are untouched - our PR-review route uses GitHub.
+#   - approvals: an unattended turn (cron, webhook, Kanban wake, api_server) may not merge,
+#     release, `gh api` write or push to main/master unless the matching key is in
+#     `command_allowlist` (#163453/#163433). Feature-branch pushes stay allowed.
+#   - subagents have NO step cap by default; `delegation.max_iterations` restores one.
+#   - `prompt_caching.cache_ttl: auto` is on by default (keeps a cache warm only while cheaper
+#     than re-sending, compacts idle chats before the cache expires).
+#   - `_config_version` 56 -> 57 (the 56->57 step only unsets a stale `delegation.max_iterations:
+#     250`, which we never set). docker/stage2-hook.sh runs the migration on boot.
+# Same Hermes code as `v1.0.0`, plus the Bot Desktop display stack that variant installs:
 # tigervnc-standalone-server, the Xfce components (panel/wm/desktop/settings/terminal),
 # dbus-x11, x11-utils/xkb, xauth and chromium (~233 MB). DEVS-1068 needs it because the
 # plain image ships no Xvnc, so `tools/bot_desktop/runtime.status()` reports the stack
 # missing and nothing can start. We pin the explicit version tag so a `stable` re-point
 # cannot move this service silently. amd64 manifest digest, verified via Docker Hub.
-FROM nousresearch/hermes-agent:v0.23.6-desktop@sha256:6e614787dadce8d294f96b2a1723537080ca6d5dfae9b68d767c5c51ad7c75d7
+FROM nousresearch/hermes-agent:v1.0.0-desktop@sha256:70a3ffb7fa2604eaa332283b974e4dc5caace3a55a25556cd5f50d6bd897299b
 
 COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/hermes-railway-entrypoint
 
