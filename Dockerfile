@@ -1,36 +1,48 @@
-# `v1.0.8-desktop` is digest-pinned to the Hermes Agent v1.0.8 stable build (published
-# 2026-12-19) with the `HERMES_BOT_DESKTOP=1` image variant. v1.0.8 rolls up 416 PRs merged
-# since v1.0.7 on top of the v1.0.5-v1.0.7 patch tags; curated notes for the window ship
-# with v1.1.0 (the window is mostly Desktop/CLI/Cloud work).
+# `v1.1.2-desktop` is digest-pinned to the Hermes Agent v1.1.2 stable build (published
+# 2026-12-28) with the `HERMES_BOT_DESKTOP=1` image variant. v1.1.2 rolls up the v1.1.0
+# marquee release plus the v1.1.1 / v1.1.2 patch windows (~2,700 PRs since v1.0.8; curated
+# notes for this window ship with v1.2.0).
 # Changes that MATTER to this deployment:
-#   - Slack: slack-sdk 3.44 -> 3.51.0 and slack-bolt 1.31.1; a message's sender is taken only
-#     from the message itself, plugin action callbacks honour the clicker allowlist, the
-#     assistant thread uses the cached thread (#172050); the thread status path is UNCHANGED,
-#     so saga-patches/slack-legacy-status.sh is still required (adapter anchor present).
-#   - Telegram: overflow-chunk recovery when a private topic and reply anchor disappear; reply
-#     annotations and observed media hints rendered in the receiving profile; built-in menu
-#     aliases reserved; a scheduled Telegram DM send names its user on a cold cache.
-#   - MCP: /reload mcp reworked (confirm-word consent, honest partial reloads, one save rule);
-#     reload reconciles borrowed resource and prompt tools; refreshed OAuth token files 0600.
-#   - gateway/cron/webhook: satellite results deliver through the shared Relay with the
-#     job-owning profile stamped; queued media uploads budgeted per attachment; the built-in
-#     cron ticker starts once the host has a second profile (we serve four); webhooks can
-#     queue distinct events for one cron run; replayed deliveries stay duplicates across a
-#     gateway restart. Multiplex topology unchanged (gateway.multiplex_profiles: true, named
-#     slots stay down — saga-patches/code-review-gateway.sh multiplex branch still required).
-#   - skills/delegation: per-turn skills index digest memoised, digest reuse bounded and
-#     locked; bundled skill updates preserve local references (our vendored packs); a session
-#     stop cancels a running child's late automatic retry; waiting batch outcomes survive a
-#     restart.
-#   - `_config_version` 59 -> 60 (rewrites stale `lsp.*` defaults only; our config has no lsp
-#     section). docker/stage2-hook.sh runs it on boot.
-# Same Hermes code as `v1.0.8`, plus the Bot Desktop display stack that variant installs:
+#   - CommandCode: the Dec-23 request-header change needs v1.1.0+ (#173004) — this is the
+#     provider our default model runs on.
+#   - Slack: inbound file limits enforced while streaming and a skipped file is named in the
+#     attachment notice; refresh/client/session-cookie tokens masked like bot tokens. The
+#     assistant thread-status path is UNCHANGED — the `_AGENT_SESSIONS_SUPPORTED` anchor is
+#     present at v1.1.2, so saga-patches/slack-legacy-status.sh is still required.
+#   - Telegram: split code fences and emphasis survive long-reply chunking.
+#   - MCP: platforms start without waiting for MCP discovery and per-profile discovery is
+#     bounded (an agent waits only for its own profile's servers) — matters with 4 profiles
+#     and ~13 MCP servers; an opaque tools/call failure now names the recorded HTTP rejection
+#     (Bearer redacted); oauth authorize never saves `auth: oauth` without a token and a
+#     plain-HTTP 401 parks as needs_auth; a write whose reply was lost says it may have run.
+#   - cron: proactive job suggestions (`cron.proactive`, default ON) with approval cards,
+#     batched cards and capability tiers; a suggestion never holds the turn that made it;
+#     script jobs always ask; a multi-profile host no longer reports an external scheduler.
+#   - skills/memory/subagents: skill-catalog provider support; memory writes are budgeted the
+#     way they reload (exact-budget consolidation, an overflow path for oversized entries);
+#     a resent delegate_task returns its original receipt and subagent results carry the
+#     checks they ran.
+#   - `_config_version` 60 -> 61 (rewrites a saved voice.gpt_live.model default only; our
+#     config has no gpt_live key). docker/stage2-hook.sh runs it on boot.
+#   - Defaults that changed, none auto-applied: cron.proactive now ON (set false to keep chats
+#     quiet); terminal commands no longer inherit Hermes/plugin/MCP-header secrets
+#     (terminal.env_passthrough); `hermes dashboard` opens through a one-use link (set
+#     dashboard.public_url behind Railway's host-rewriting proxy); plugins auto-update daily;
+#     goals run up to 250 turns; voice notes no longer use a paid STT API unless stt.provider
+#     is set; lsp.enabled is reset off (we have no lsp section).
+#   - Multiplex topology unchanged (gateway.multiplex_profiles: true, named slots stay down —
+#     reconcile_profile_gateways / _host_supports_migration / the rendered `--replace` are all
+#     still present at v1.1.2, so saga-patches/code-review-gateway.sh multiplex branch is still
+#     required). saga-patches/deadline-abandoned-worker.sh: all seven agent/deadline.py anchors
+#     still appear exactly once at v1.1.2, so the patch applies; the build-time gate below
+#     enforces it on this image.
+# Same Hermes code as `v1.1.2`, plus the Bot Desktop display stack that variant installs:
 # tigervnc-standalone-server, the Xfce components (panel/wm/desktop/settings/terminal),
 # dbus-x11, x11-utils/xkb, xauth and chromium (~233 MB). DEVS-1068 needs it because the
 # plain image ships no Xvnc, so `tools/bot_desktop/runtime.status()` reports the stack
 # missing and nothing can start. We pin the explicit version tag so a `stable` re-point
 # cannot move this service silently. amd64 manifest digest, verified via Docker Hub.
-FROM nousresearch/hermes-agent:v1.0.8-desktop@sha256:f66629b56f92c0342d3d4b82b7ea61e6b8e87d84ad1bba9a969687199f8ca270
+FROM nousresearch/hermes-agent:v1.1.2-desktop@sha256:816a320281dc6b8f3e6dd40146db6497942006a10f0d7d1495e87f215c3da806
 
 COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/hermes-railway-entrypoint
 
