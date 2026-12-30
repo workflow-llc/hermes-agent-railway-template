@@ -14,5 +14,5 @@ healthcheckPath = "/api/status"
 # 2026-12-15 a 900s window expired before /api/status came up. Keep this well above
 # the worst observed boot.
 healthcheckTimeout = 1800
-restartPolicyType = "ON_FAILURE"
+restartPolicyType = "NEVER"
 restartPolicyMaxRetries = 10
