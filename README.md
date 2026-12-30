@@ -23,8 +23,11 @@ Use these service settings:
 | Volume mount | `/data` |
 | Public port | `8080` |
 | Health-check path | `/api/status` |
-| Health-check timeout | `900` s (`railway.toml`) |
+| Health-check timeout | `3600` s (`.railway/railway.ts`) |
+| Restart policy | `Never` (`.railway/railway.ts`) |
 | Replicas | `1` |
+
+These settings are declared in [`.railway/railway.ts`](.railway/railway.ts), which replaces `railway.toml` (Railway Config as Code is only read until the 2027-01-01 cutoff, and a service cannot be managed by both files). Railway does not read `.railway/` during deploys, so a change there takes effect only when someone runs the Railway CLI from a checkout with the SDK installed (`npm ci`): `railway config plan` previews the change (expect no resource deletes and no change to the volume, variables, source, region, replicas or resource limits) and `railway config apply` saves the settings and redeploys the service with the newest commit on the connected branch. `restartPolicyType: "NEVER"` means a crashed or unresponsive container is not restarted automatically; `healthcheckTimeout: 3600` covers the observed ~31 minute worst-case boot because `NEVER` does not retry a failed deploy.
 
 Railway continues building this GitHub repository so existing template consumers receive update notifications. The compatibility entrypoint only translates legacy environment variables, then executes the official image's `/init`; s6-overlay still supervises the Hermes gateway and dashboard.
 
