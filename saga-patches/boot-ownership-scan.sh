@@ -7,7 +7,7 @@
 #   always-on ownership check over $HERMES_HOME/{profiles,cron,installs,cache/uv,platforms/pairing,pairing}.
 #   tree_has_non_hermes_owner() does a full physical `find` of every target on every boot. Under
 #   profiles/<name>/ the coding agent's worktrees and clones live in cache/scratch, cache/wt-*,
-#   cache/pr*, cache/worktrees, sandboxes, tmp, .scratch, release-wt, wt, work and worktrees —
+#   cache/pr[0-9]*, cache/worktrees, sandboxes, tmp, .scratch, release-wt, wt, work and worktrees —
 #   ~1.86M of the ~2.28M scanned files, mostly node_modules. Railway boot logs measured 11m42s to
 #   31m02s in this step, while Slack stayed offline until the gateway started.
 #
@@ -38,11 +38,12 @@
 #   existing `chown -R hermes:hermes "$HERMES_HOME/profiles"` repair, which walks and repairs
 #   everything including the pruned copies.
 #
-# CONTRACT: idempotent (MARK), atomic (validated temp file + replace; never leaves the hook
-# half-edited), fail-safe (missing anchor -> untouched + exit 0; the Dockerfile build gate greps
-# the marker and fails the BUILD with a clear message on upstream drift). Applied at BUILD time,
-# not via cont-init.d: scripts numbered after 01 run after 01-hermes-setup has already exec'd
-# stage2-hook.sh.
+# CONTRACT: idempotent (MARK), atomic (a validated temp file carrying the original hook's mode
+# and owner replaces it; never leaves the hook half-edited or non-executable), fail-safe (missing
+# anchor or failed install -> untouched + exit 0; the Dockerfile build gate requires the marker,
+# valid syntax and an executable hook, and fails the BUILD with a clear message on upstream drift).
+# Applied at BUILD time, not via cont-init.d: scripts numbered after 01 run after
+# 01-hermes-setup has already exec'd stage2-hook.sh.
 set -u
 
 TARGET="${SAGA_PATCH_STAGE2:-/opt/hermes/docker/stage2-hook.sh}"
@@ -214,11 +215,26 @@ except Exception as exc:
     sys.exit(0)
 
 try:
-    mode = os.stat(path).st_mode & 0o7777
-    os.replace(tmp, path)
-    os.chmod(path, mode)
+    st = os.stat(path)
+    mode = st.st_mode & 0o7777
 except OSError as exc:
-    print("[saga-patch] could not replace %s: %s — skipping" % (path, exc))
+    print("[saga-patch] cannot stat %s: %s — skipping" % (path, exc))
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    sys.exit(0)
+
+try:
+    # Give the staged copy the original hook's mode and owner before it replaces the
+    # original, so the real hook is never in place with a different mode or owner.
+    os.chmod(tmp, mode)
+    tmp_st = os.stat(tmp)
+    if (tmp_st.st_uid, tmp_st.st_gid) != (st.st_uid, st.st_gid):
+        os.chown(tmp, st.st_uid, st.st_gid)
+    os.replace(tmp, path)
+except OSError as exc:
+    print("[saga-patch] could not install patched copy of %s: %s — skipping" % (path, exc))
     try:
         os.unlink(tmp)
     except OSError:
@@ -233,7 +249,10 @@ if final.returncode != 0:
         restore_tmp = path + ".saga-restore.tmp"
         with open(restore_tmp, "w", encoding="utf-8") as fh:
             fh.write(src)
-        os.chmod(restore_tmp, os.stat(path).st_mode & 0o7777)
+        os.chmod(restore_tmp, mode)
+        restore_st = os.stat(restore_tmp)
+        if (restore_st.st_uid, restore_st.st_gid) != (st.st_uid, st.st_gid):
+            os.chown(restore_tmp, st.st_uid, st.st_gid)
         os.replace(restore_tmp, path)
     except OSError as exc:
         print("[saga-patch] RESTORE FAILED (%s) — restore %s by hand" % (exc, path))
