@@ -13,21 +13,30 @@
 #
 # WHAT THIS DOES
 #   1. Keeps the owner check for every path Hermes needs at boot and run time, but when the
-#      target is $HERMES_HOME/profiles it prunes those copy roots by path BEFORE the owner test,
-#      so it never descends into a copy or its node_modules. Pruning is by location pattern, so
-#      copies created later under any new name or profile name inside those locations are
-#      skipped too, and the number of files read does not grow as copies accumulate.
-#   2. Logs `[stage2] Ownership check took <N>ms` after the check/repair blocks, so a restart
-#      shows the effect in the boot log.
+#      target is $HERMES_HOME/profiles it prunes only the repo-copy locations directly under
+#      profiles/<name>: cache/scratch, cache/worktrees, sandboxes, tmp, .scratch, release-wt,
+#      wt, work, worktrees, cache/wt-*, and cache/pr<number>* (PR repo copies). Patterns are
+#      built from exact expanded paths with glob metacharacters escaped, so they do not match
+#      same-named folders nested deeper (e.g. under home, state or artifacts) or non-copy cache
+#      entries such as cache/pruned and cache/prompt_cache_routes.json. Each pruned copy folder
+#      itself is owner-checked before its contents are skipped. Copies created later under new
+#      names inside those locations are skipped too, so the number of files read does not grow
+#      as copies accumulate.
+#   2. Logs `[stage2] Ownership check took <N>ms` after the ownership check/repair blocks. The
+#      line measures only those blocks (from just before needs_chown to after the always-on
+#      loop), not config migration, dependency refresh, plugin preflight, skills sync, profile
+#      reconcile, gateway start or image build; when a protected path has a wrong owner the
+#      existing `chown -R` repair over profiles runs and its time is included.
 #
 # WHAT IS NO LONGER CHECKED
-#   Anything beneath a directory matching profiles/<profile>/<location> for the locations above
-#   (including repository worktrees/clones and their node_modules). A root-owned file placed
-#   there is no longer found or repaired at boot; boot and the gateway do not read those copies,
-#   so a wrong owner would only break the coding agent's use of that copy (and repos can be
-#   recreated), not the service's own boot/runtime state. Every other profile path (config,
-#   state, skills, sessions, logs, home, lsp, cron, etc.) and every other target (cron, installs,
-#   cache/uv, platforms/pairing, pairing) is still checked and repaired exactly as before.
+#   Only the contents beneath those exact direct repo-copy folders (including their
+#   node_modules). A root-owned file inside one is no longer found or repaired at boot; the
+#   copy folder itself is still checked. Boot and the gateway do not read those copies. Every
+#   other profile path (config, state, skills, sessions, logs, home, lsp, cron, etc., and
+#   non-copy cache entries), every other target (cron, installs, cache/uv, platforms/pairing,
+#   pairing) is still checked as before. A mismatch on any checked path still triggers the
+#   existing `chown -R hermes:hermes "$HERMES_HOME/profiles"` repair, which walks and repairs
+#   everything including the pruned copies.
 #
 # CONTRACT: idempotent (MARK), atomic (validated temp file + replace; never leaves the hook
 # half-edited), fail-safe (missing anchor -> untouched + exit 0; the Dockerfile build gate greps
@@ -70,25 +79,45 @@ FUNC_ANCHOR = r'''tree_has_non_hermes_owner() {
 '''
 
 FUNC_REPLACEMENT = r'''# SAGA_BOOT_OWNERSHIP_SCAN_PATCH — do not walk coding-agent repo copies under profiles.
-# Repo worktrees/clones (and their node_modules) live in the locations below by profile;
-# they are not needed at boot and grow with every agent task, so prune those paths before
-# the owner test. Every other path under profiles is still checked and repaired normally.
+# Repo worktrees/clones (and their node_modules) live in these locations directly under
+# profiles/<name>; they are not needed at boot and grow with every agent task. Build the exact
+# paths (escaping glob metacharacters) so only those direct locations are pruned; each copy
+# folder itself is owner-checked before its contents are skipped. Every other path under
+# profiles is still checked normally. Any mismatch on a checked path still triggers the
+# existing `chown -R` over profiles, including the pruned copies.
 tree_has_non_hermes_owner() {
     target="$1"
     if [ "$target" = "$HERMES_HOME/profiles" ]; then
-        find "$target" \
-            \( -path "$target/*/cache/scratch" \
-            -o -path "$target/*/cache/wt-*" \
-            -o -path "$target/*/cache/pr*" \
-            -o -path "$target/*/cache/worktrees" \
-            -o -path "$target/*/sandboxes" \
-            -o -path "$target/*/tmp" \
-            -o -path "$target/*/.scratch" \
-            -o -path "$target/*/release-wt" \
-            -o -path "$target/*/wt" \
-            -o -path "$target/*/work" \
-            -o -path "$target/*/worktrees" \) -prune -o \
-            \( ! -user hermes -o ! -group hermes \) -print -quit 2>/dev/null | grep -q .
+        set -- "$target" \(
+        _have_prune=0
+        for _prof in "$target"/*; do
+            [ -d "$_prof" ] || continue
+            for _rel in cache/scratch cache/worktrees sandboxes tmp .scratch release-wt wt work worktrees; do
+                _p="$_prof/$_rel"
+                [ -e "$_p" ] || [ -L "$_p" ] || continue
+                _esc="$(printf '%s' "$_p" | sed 's/[][*?\\]/\\&/g')"
+                if [ "$_have_prune" = 1 ]; then set -- "$@" -o; fi
+                set -- "$@" -path "$_esc"
+                _have_prune=1
+            done
+            for _p in "$_prof"/cache/wt-* "$_prof"/cache/pr[0-9]*; do
+                [ -e "$_p" ] || [ -L "$_p" ] || continue
+                _esc="$(printf '%s' "$_p" | sed 's/[][*?\\]/\\&/g')"
+                if [ "$_have_prune" = 1 ]; then set -- "$@" -o; fi
+                set -- "$@" -path "$_esc"
+                _have_prune=1
+            done
+        done
+        unset _prof _rel _p _esc
+        if [ "$_have_prune" = 1 ]; then
+            set -- "$@" \)
+            # For a matched copy folder: report it if its own owner/group is wrong, otherwise
+            # prune so its contents are not read. Non-matches keep the plain owner test.
+            find "$@" \( \( ! -user hermes -o ! -group hermes \) -print -quit -o -prune \) -o \
+                \( ! -user hermes -o ! -group hermes \) -print -quit 2>/dev/null | grep -q .
+            return
+        fi
+        find "$target" \( ! -user hermes -o ! -group hermes \) -print -quit 2>/dev/null | grep -q .
         return
     fi
     find "$target" \( ! -user hermes -o ! -group hermes \) -print -quit 2>/dev/null | grep -q .
@@ -157,9 +186,11 @@ for anchor, replacement in REPLACEMENTS:
 for required in (
     mark,
     "Ownership check took",
-    'cache/scratch"',
-    'cache/wt-*"',
-    'sandboxes"',
+    "cache/scratch",
+    "cache/wt-*",
+    "cache/pr[0-9]*",
+    "sandboxes",
+    "-o -prune",
 ):
     if required not in patched:
         print("[saga-patch] post-edit check failed (%r missing) — skipping" % required[:60])

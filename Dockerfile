@@ -100,13 +100,19 @@ RUN set -eu; \
 
 # Operator patch applied at BUILD time (not a cont-init hook): the boot ownership scan in
 # docker/stage2-hook.sh walks every file under $HERMES_HOME/profiles on every boot. The coding
-# agent's repo copies and their node_modules live there (cache/scratch, cache/wt-*, cache/pr*,
-# cache/worktrees, sandboxes, tmp, .scratch, release-wt, wt, work, worktrees) and grew to ~1.86M
-# of ~2.28M scanned files, costing 11-31 minutes of boot while Slack was offline. The patch
-# prunes those copy locations from the profiles walk (including future copies under new names)
-# and logs how long the ownership check took. The check still covers every other profile path
-# and the other roots. A cont-init hook numbered after 01 would run too late (01 executes
-# stage2-hook.sh), so this is applied in the image build rather than copied to /etc/cont-init.d.
+# agent's repo copies and their node_modules live directly under profiles/<name>
+# (cache/scratch, cache/wt-*, cache/pr[0-9]*, cache/worktrees, sandboxes, tmp, .scratch,
+# release-wt, wt, work, worktrees) and grew to ~1.86M of ~2.28M scanned files, costing 11-31
+# minutes of boot while Slack was offline. The patch prunes only those direct copy locations
+# (exact paths, including future copies under new names inside them) but still owner-checks
+# each copy folder itself, and logs how long the ownership check/repair blocks took. Nested
+# folders with the same names (e.g. under home, state or artifacts) and non-copy cache entries
+# (e.g. cache/pruned, cache/prompt_cache_routes.json) are still checked, as is every other
+# profile path and the other roots. Any mismatch on a checked path still runs the existing
+# `chown -R` over profiles, including the pruned copies. The timing line measures only the
+# ownership check/repair blocks, not other stage2 or boot work. A cont-init hook numbered
+# after 01 would run too late (01 executes stage2-hook.sh), so this is applied in the image
+# build rather than copied to /etc/cont-init.d.
 # See saga-patches/boot-ownership-scan.sh.
 COPY --chmod=0755 saga-patches/boot-ownership-scan.sh /opt/hermes/saga-patches/boot-ownership-scan.sh
 
