@@ -1,0 +1,11 @@
+{
+  "name": "hermes-agent-railway-template",
+  "private": true,
+  "description": "Deploy Hermes Agent on Railway with the official Nous Research image and s6 process supervision.",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "devDependencies": {
+    "railway": "3.26.0"
+  }
+}
