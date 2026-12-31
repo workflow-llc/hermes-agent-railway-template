@@ -98,6 +98,40 @@ RUN set -eu; \
         exit 1; }; \
     rm -f /tmp/deadline-check.py /tmp/deadline-check.py.orig /tmp/deadline-check.py.saga-patch.tmp
 
+# Operator patch applied at BUILD time (not a cont-init hook): the boot ownership scan in
+# docker/stage2-hook.sh walks every file under $HERMES_HOME/profiles on every boot. The coding
+# agent's repo copies and their node_modules live there (cache/scratch, cache/wt-*, cache/pr*,
+# cache/worktrees, sandboxes, tmp, .scratch, release-wt, wt, work, worktrees) and grew to ~1.86M
+# of ~2.28M scanned files, costing 11-31 minutes of boot while Slack was offline. The patch
+# prunes those copy locations from the profiles walk (including future copies under new names)
+# and logs how long the ownership check took. The check still covers every other profile path
+# and the other roots. A cont-init hook numbered after 01 would run too late (01 executes
+# stage2-hook.sh), so this is applied in the image build rather than copied to /etc/cont-init.d.
+# See saga-patches/boot-ownership-scan.sh.
+COPY --chmod=0755 saga-patches/boot-ownership-scan.sh /opt/hermes/saga-patches/boot-ownership-scan.sh
+
+# Build-time gate: canary-run the same patch against a copy of the pinned image's hook and
+# require the marker + syntax before applying it to the real hook (and verify the real hook
+# too). An upstream refactor that moves the anchors leaves both files untouched but fails the
+# build with the clear message below; the hook is never left half-edited. Re-running the patch
+# is harmless (marker short-circuit).
+RUN set -eu; \
+    cp /opt/hermes/docker/stage2-hook.sh /tmp/stage2-ownership-check.sh; \
+    SAGA_PATCH_STAGE2=/tmp/stage2-ownership-check.sh sh /opt/hermes/saga-patches/boot-ownership-scan.sh; \
+    grep -q SAGA_BOOT_OWNERSHIP_SCAN_PATCH /tmp/stage2-ownership-check.sh || { \
+        echo "boot-ownership-scan patch: anchors missing against the pinned image — update saga-patches/boot-ownership-scan.sh" >&2; \
+        exit 1; }; \
+    grep -q 'Ownership check took' /tmp/stage2-ownership-check.sh || { \
+        echo "boot-ownership-scan patch: timing line missing after patch — update saga-patches/boot-ownership-scan.sh" >&2; \
+        exit 1; }; \
+    /bin/sh -n /tmp/stage2-ownership-check.sh; \
+    SAGA_PATCH_STAGE2=/opt/hermes/docker/stage2-hook.sh sh /opt/hermes/saga-patches/boot-ownership-scan.sh; \
+    grep -q SAGA_BOOT_OWNERSHIP_SCAN_PATCH /opt/hermes/docker/stage2-hook.sh || { \
+        echo "boot-ownership-scan patch: patch did not apply to /opt/hermes/docker/stage2-hook.sh" >&2; \
+        exit 1; }; \
+    /bin/sh -n /opt/hermes/docker/stage2-hook.sh; \
+    rm -f /tmp/stage2-ownership-check.sh /tmp/stage2-ownership-check.sh.saga-patch.tmp
+
 ENV HERMES_HOME=/data/.hermes \
     HERMES_WRITE_SAFE_ROOT=/data/.hermes \
     HERMES_LAZY_INSTALL_TARGET=/data/.hermes/lazy-packages \
