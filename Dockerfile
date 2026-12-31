@@ -98,6 +98,56 @@ RUN set -eu; \
         exit 1; }; \
     rm -f /tmp/deadline-check.py /tmp/deadline-check.py.orig /tmp/deadline-check.py.saga-patch.tmp
 
+# Operator patch applied at BUILD time (not a cont-init hook): the boot ownership scan in
+# docker/stage2-hook.sh walks every file under $HERMES_HOME/profiles on every boot. The coding
+# agent's repo copies and their node_modules live directly under profiles/<name>
+# (cache/scratch, cache/wt-*, cache/pr[0-9]*, cache/worktrees, sandboxes, tmp, .scratch,
+# release-wt, wt, work, worktrees) and grew to ~1.86M of ~2.28M scanned files, costing 11-31
+# minutes of boot while Slack was offline. The patch prunes only those direct copy locations
+# (exact paths, including future copies under new names inside them) but still owner-checks
+# each copy folder itself, and logs how long the ownership check/repair blocks took. Nested
+# folders with the same names (e.g. under home, state or artifacts) and non-copy cache entries
+# (e.g. cache/pruned, cache/prompt_cache_routes.json) are still checked, as is every other
+# profile path and the other roots. Any mismatch on a checked path still runs the existing
+# `chown -R` over profiles, including the pruned copies. The timing line measures only the
+# ownership check/repair blocks, not other stage2 or boot work. A cont-init hook numbered
+# after 01 would run too late (01 executes stage2-hook.sh), so this is applied in the image
+# build rather than copied to /etc/cont-init.d.
+# See saga-patches/boot-ownership-scan.sh.
+COPY --chmod=0755 saga-patches/boot-ownership-scan.sh /opt/hermes/saga-patches/boot-ownership-scan.sh
+
+# Build-time gate: canary-run the same patch against a copy of the pinned image's hook and
+# require the marker + timing line + syntax + executable bit before applying it to the real
+# hook (and verify the real hook too). The patch script stages the patched copy with the
+# original hook's mode and owner and only then replaces it, so the hook is never in place with a
+# different mode or owner; if staging the mode/owner fails it leaves the hook untouched and this
+# gate fails the build because the marker is missing. An upstream refactor that moves the anchors
+# leaves both files untouched but also fails the build with the clear message below; the hook is
+# never left half-edited, non-executable or unpatched. Re-running the patch is harmless (marker
+# short-circuit).
+RUN set -eu; \
+    cp /opt/hermes/docker/stage2-hook.sh /tmp/stage2-ownership-check.sh; \
+    SAGA_PATCH_STAGE2=/tmp/stage2-ownership-check.sh sh /opt/hermes/saga-patches/boot-ownership-scan.sh; \
+    grep -q SAGA_BOOT_OWNERSHIP_SCAN_PATCH /tmp/stage2-ownership-check.sh || { \
+        echo "boot-ownership-scan patch: anchors missing against the pinned image — update saga-patches/boot-ownership-scan.sh" >&2; \
+        exit 1; }; \
+    grep -q 'Ownership check took' /tmp/stage2-ownership-check.sh || { \
+        echo "boot-ownership-scan patch: timing line missing after patch — update saga-patches/boot-ownership-scan.sh" >&2; \
+        exit 1; }; \
+    /bin/sh -n /tmp/stage2-ownership-check.sh; \
+    test -x /tmp/stage2-ownership-check.sh || { \
+        echo "boot-ownership-scan patch: canary hook is not executable after patch — update saga-patches/boot-ownership-scan.sh" >&2; \
+        exit 1; }; \
+    SAGA_PATCH_STAGE2=/opt/hermes/docker/stage2-hook.sh sh /opt/hermes/saga-patches/boot-ownership-scan.sh; \
+    grep -q SAGA_BOOT_OWNERSHIP_SCAN_PATCH /opt/hermes/docker/stage2-hook.sh || { \
+        echo "boot-ownership-scan patch: patch did not apply to /opt/hermes/docker/stage2-hook.sh" >&2; \
+        exit 1; }; \
+    /bin/sh -n /opt/hermes/docker/stage2-hook.sh; \
+    test -x /opt/hermes/docker/stage2-hook.sh || { \
+        echo "boot-ownership-scan patch: /opt/hermes/docker/stage2-hook.sh is not executable after patch" >&2; \
+        exit 1; }; \
+    rm -f /tmp/stage2-ownership-check.sh /tmp/stage2-ownership-check.sh.saga-patch.tmp
+
 ENV HERMES_HOME=/data/.hermes \
     HERMES_WRITE_SAFE_ROOT=/data/.hermes \
     HERMES_LAZY_INSTALL_TARGET=/data/.hermes/lazy-packages \
